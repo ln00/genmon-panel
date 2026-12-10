@@ -1,0 +1,15 @@
+{
+  "api": 2,
+  "title": "GenMon",
+  "placement": {
+    "x": "left",
+    "y": "top"
+  },
+  "order": 120,
+  "presence": {
+    "always": true
+  },
+  "origin": {
+    "taskId": "92842307"
+  }
+}
