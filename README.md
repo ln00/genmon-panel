@@ -4,6 +4,8 @@ A [GenMon](https://docs.xfce.org/panel-plugins/xfce4-genmon-plugin)-style panel 
 [Infinitary](https://infinitary.com) personal panels: it runs a shell command on a
 configurable interval and shows what the command prints, right on the rail.
 
+**macOS and Linux only — not Windows.** This panel runs commands in your login shell, so it works on macOS and Linux and is not supported on Windows. Built for [Infinitary](https://getinfinitary.com) personal panels.
+
 GenMon in Xfce is a generic monitor — any command whose standard output becomes a
 small readout in the panel. This is that idea, built as an Infinitary personal
 panel instead of an Xfce plugin.
