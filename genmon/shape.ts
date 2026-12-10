@@ -1,5 +1,7 @@
 /** What the panel asks the server to run, and how often. */
 export type Config = {
+  /** The heading the panel shows above its output; the manifest title covers the default. */
+  title: string;
   /** A shell command line, as in Xfce's GenMon. Empty pauses the panel. */
   command: string;
   /** Seconds between runs. The host's own background timer stops at 60 seconds, so the server keeps its own. */
@@ -20,6 +22,7 @@ export type Reading = {
   truncated: boolean;
 };
 
-export const DEFAULT_CONFIG: Config = { command: "uptime", seconds: 30 };
+export const DEFAULT_CONFIG: Config = { title: "GenMon", command: "uptime", seconds: 30 };
+export const MAX_TITLE_CHARS = 40;
 export const MIN_SECONDS = 1;
 export const MAX_SECONDS = 86_400;

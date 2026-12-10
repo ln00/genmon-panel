@@ -1,6 +1,7 @@
-import { exec } from "node:child_process";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import type { ServerContext } from "@infinitary/contracts";
-import { DEFAULT_CONFIG, MAX_SECONDS, MIN_SECONDS, type Config, type Reading } from "./shape";
+import { DEFAULT_CONFIG, MAX_SECONDS, MAX_TITLE_CHARS, MIN_SECONDS, type Config, type Reading } from "./shape";
 
 // Xfce's GenMon, in a panel: run a shell command every so often and show what
 // it printed. The host's background timer is clamped to once a minute, so
@@ -52,6 +53,10 @@ function asConfig(value: unknown): Config | null {
   if (typeof candidate.command !== "string") return null;
   if (typeof candidate.seconds !== "number" || !Number.isFinite(candidate.seconds)) return null;
   return {
+    title:
+      typeof candidate.title === "string" && candidate.title.trim()
+        ? candidate.title.trim().slice(0, MAX_TITLE_CHARS)
+        : DEFAULT_CONFIG.title,
     command: candidate.command.slice(0, MAX_COMMAND_CHARS),
     seconds: Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, Math.round(candidate.seconds))),
   };
@@ -66,18 +71,72 @@ function asReading(value: unknown): Reading | null {
 
 type RunResult = { stdout: string; stderr: string; code: number | null; timedOut: boolean };
 
+const START_MARKER = "__genmon_start_4f8c2a__";
+const END_MARKER = "__genmon_end_4f8c2a__";
+const MAX_BUFFER_CHARS = 1024 * 1024;
+
+/** The captain's own shell, as their terminal runs it: login and interactive, so their startup files set PATH and aliases. */
+function shellExecutable(): string {
+  const candidates = [process.env.SHELL, "/usr/bin/bash", "/bin/bash", "/usr/bin/zsh", "/bin/zsh", "/bin/sh"];
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+  return "/bin/sh";
+}
+
+/** Startup files may print on the way in; the markers keep only what the command printed. */
+function sliceMarked(output: string): string {
+  const start = output.indexOf(START_MARKER);
+  const end = output.indexOf(END_MARKER);
+  if (start < 0 || end < 0 || end <= start) return output;
+  const afterStart = output.indexOf("\n", start);
+  if (afterStart < 0 || afterStart > end) return "";
+  return output.slice(afterStart + 1, end);
+}
+
 function runCommand(command: string): Promise<RunResult> {
+  const script = [
+    `printf '%s\\n' '${START_MARKER}'`,
+    `(${command})`,
+    "__genmon_status=$?",
+    `printf '%s\\n' '${END_MARKER}'`,
+    "exit $__genmon_status",
+  ].join("\n");
   return new Promise((resolve) => {
-    exec(
-      command,
-      { timeout: RUN_TIMEOUT_MS, maxBuffer: 1024 * 1024, env: environment(), windowsHide: true },
-      (error, stdout, stderr) => {
-        const timedOut = Boolean(error && "killed" in error && error.killed && /SIGTERM|SIGKILL/.test(String(error.signal ?? "")));
-        const code =
-          error && "code" in error && typeof error.code === "number" ? error.code : error ? null : 0;
-        resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), code, timedOut });
-      },
-    );
+    let settled = false;
+    let timedOut = false;
+    let stdout = "";
+    let stderr = "";
+    const finish = (result: RunResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      clearTimeout(killTimer);
+      resolve(result);
+    };
+    const child = spawn(shellExecutable(), ["-lic", script], {
+      env: environment(),
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+    }, RUN_TIMEOUT_MS);
+    const killTimer = setTimeout(() => child.kill("SIGKILL"), RUN_TIMEOUT_MS + 2_000);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+      if (stdout.length > MAX_BUFFER_CHARS) child.kill("SIGKILL");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length <= MAX_BUFFER_CHARS) stderr += chunk.toString("utf8");
+    });
+    child.on("error", (error) => {
+      finish({ stdout: sliceMarked(stdout), stderr: stderr || error.message, code: null, timedOut });
+    });
+    child.on("close", (code) => {
+      finish({ stdout: sliceMarked(stdout), stderr, code: timedOut ? null : code, timedOut });
+    });
   });
 }
 
@@ -93,7 +152,7 @@ async function execute(context: ServerContext, config: Config): Promise<Reading 
     const firstErrorLine = clean(result.stderr)
       .split("\n")
       .map((line) => line.trim())
-      .find(Boolean);
+      .find((line) => line && !/cannot set terminal process group|no job control in this shell|^logout$/i.test(line));
     const problem = result.timedOut
       ? `Did not finish in ${RUN_TIMEOUT_MS / 1000} seconds`
       : result.code !== 0
@@ -143,8 +202,12 @@ export const actions = {
   /** Saves a new command and interval, then runs it at once so the panel answers now. */
   async configure(input: unknown, context: ServerContext): Promise<Config> {
     const base = await loadConfig(context);
-    const candidate = (input ?? {}) as { command?: unknown; seconds?: unknown };
+    const candidate = (input ?? {}) as { title?: unknown; command?: unknown; seconds?: unknown };
     const next: Config = {
+      title:
+        typeof candidate.title === "string"
+          ? candidate.title.trim().slice(0, MAX_TITLE_CHARS) || DEFAULT_CONFIG.title
+          : base.title,
       command: typeof candidate.command === "string" ? candidate.command.trim().slice(0, MAX_COMMAND_CHARS) : base.command,
       seconds:
         typeof candidate.seconds === "number" && Number.isFinite(candidate.seconds)
